@@ -59,6 +59,7 @@ static int create_mapping_descriptor(struct ioctl_mapping** handle, size_t page_
         return errno;
     }
 
+    md->attachment_fd = -1;
     md->type = type;
     md->buffer = buffer;
     md->range.remote = false;

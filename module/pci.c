@@ -3,6 +3,9 @@
 #include "ctrl.h"
 #include "map.h"
 #include <linux/module.h>
+#include <linux/dma-buf.h>
+#include <linux/anon_inodes.h>
+#include <linux/dma-mapping.h>
 #include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -86,6 +89,106 @@ static int mmap_registers(struct file* file, struct vm_area_struct* vma)
 
 
 
+#if defined(_CUDA) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+/* A static attachment pins the export until the last mapping fd is closed. */
+struct imported_buffer {
+    struct dma_buf_attachment *attachment;
+    struct sg_table *sgt;
+};
+
+static void release_import(struct imported_buffer *import)
+{
+    struct dma_buf *buf = import->attachment->dmabuf;
+    dma_buf_unmap_attachment(import->attachment, import->sgt, DMA_BIDIRECTIONAL);
+    dma_buf_detach(buf, import->attachment);
+    dma_buf_put(buf);
+    kfree(import);
+}
+
+static int close_import(struct inode *inode, struct file *file)
+{
+    release_import(file->private_data);
+    return 0;
+}
+
+static const struct file_operations import_ops = {
+    .owner = THIS_MODULE,
+    .release = close_import,
+};
+
+static long import_dmabuf(struct ctrl *ctrl, unsigned long arg)
+{
+    const unsigned long page_bytes = SZ_64K;
+    struct nvm_ioctl_dmabuf req;
+    struct dma_buf *buf;
+    struct imported_buffer *import;
+    struct scatterlist *sg;
+    u64 __user *out;
+    unsigned int i, count = 0;
+    int rc;
+
+    /* BaM can share one address list across its controllers. DMA-BUF DMA
+     * addresses are only valid on the specific importer. */
+    if (max_num_ctrls != 1)
+        return -EOPNOTSUPP;
+    if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+        return -EFAULT;
+    buf = dma_buf_get(req.fd);
+    if (IS_ERR(buf))
+        return PTR_ERR(buf);
+    rc = -EINVAL;
+    if (!req.n_pages || buf->size != (u64)req.n_pages * page_bytes)
+        goto put;
+    rc = -ENOMEM;
+    import = kzalloc(sizeof(*import), GFP_KERNEL);
+    if (!import)
+        goto put;
+    import->attachment = dma_buf_attach(buf, &ctrl->pdev->dev);
+    if (IS_ERR(import->attachment)) {
+        rc = PTR_ERR(import->attachment);
+        goto free_import;
+    }
+    import->sgt = dma_buf_map_attachment(import->attachment, DMA_BIDIRECTIONAL);
+    if (IS_ERR(import->sgt)) {
+        rc = PTR_ERR(import->sgt);
+        goto detach;
+    }
+    out = u64_to_user_ptr(req.ioaddrs);
+    for_each_sg(import->sgt->sgl, sg, import->sgt->nents, i) {
+        u64 offset, length = sg_dma_len(sg);
+        if (!IS_ALIGNED(length, page_bytes) || !IS_ALIGNED(sg_dma_address(sg), PAGE_SIZE))
+            goto invalid;
+        for (offset = 0; offset < length; offset += page_bytes) {
+            if (count >= req.n_pages)
+                goto invalid;
+            if (put_user((u64)sg_dma_address(sg) + offset, out + count)) {
+                rc = -EFAULT;
+                goto release;
+            }
+            ++count;
+        }
+    }
+    if (count != req.n_pages)
+        goto invalid;
+    rc = anon_inode_getfd("bam-dmabuf", &import_ops, import, O_RDONLY | O_CLOEXEC);
+    if (rc >= 0)
+        return rc;
+    goto release;
+invalid:
+    rc = -EINVAL;
+release:
+    release_import(import);
+    return rc;
+detach:
+    dma_buf_detach(buf, import->attachment);
+free_import:
+    kfree(import);
+put:
+    dma_buf_put(buf);
+    return rc;
+}
+#endif
+
 static long map_ioctl(struct file* file, unsigned int cmd, unsigned long arg)
 {
     long retval = 0;
@@ -126,6 +229,10 @@ static long map_ioctl(struct file* file, unsigned int cmd, unsigned long arg)
             break;
 
 #ifdef _CUDA
+#if IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+        case NVM_MAP_DMABUF:
+            return import_dmabuf(ctrl, arg);
+#endif
         case NVM_MAP_DEVICE_MEMORY:
             if (copy_from_user(&request, (void __user*) arg, sizeof(request)))
             {
@@ -246,6 +353,8 @@ static int add_pci_dev(struct pci_dev* dev, const struct pci_device_id* id)
     }
 
     // Enable DMA
+    if (dma_set_mask_and_coherent(&dev->dev, DMA_BIT_MASK(64)))
+        dev_warn(&dev->dev, "64-bit DMA unavailable\n");
     pci_set_master(dev);
 
     ++curr_ctrls;

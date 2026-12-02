@@ -24,6 +24,7 @@ enum mapping_type
 struct ioctl_mapping
 {
     enum mapping_type   type;   // What kind of memory
+    int                 attachment_fd;
     void*               buffer;
     struct va_range     range;  // Memory range descriptor
 };

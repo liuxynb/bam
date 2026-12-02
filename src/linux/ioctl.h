@@ -19,11 +19,19 @@ struct nvm_ioctl_map
 
 
 
+/* Return a CLOEXEC fd that owns the DMA attachment and its bus addresses. */
+struct nvm_ioctl_dmabuf {
+    __s32 fd;
+    __u32 n_pages; /* number of 64 KiB GPU pages */
+    __u64 ioaddrs;
+};
+
 /* Supported operations */
 enum nvm_ioctl_type
 {
     NVM_MAP_HOST_MEMORY         = _IOW(NVM_IOCTL_TYPE, 1, struct nvm_ioctl_map),
 #ifdef _CUDA
+    NVM_MAP_DMABUF              = _IOW(NVM_IOCTL_TYPE, 4, struct nvm_ioctl_dmabuf),
     NVM_MAP_DEVICE_MEMORY       = _IOW(NVM_IOCTL_TYPE, 2, struct nvm_ioctl_map),
 #endif
     NVM_UNMAP_MEMORY            = _IOW(NVM_IOCTL_TYPE, 3, uint64_t)

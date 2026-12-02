@@ -16,6 +16,9 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <stdio.h>
+#ifdef _CUDA
+#include <cuda.h>
+#endif
 #include "linux/map.h"
 #include "linux/ioctl.h"
 #include "lib_ctrl.h"
@@ -77,6 +80,29 @@ static int ioctl_map(const struct device* dev, const struct va_range* va, uint64
     };
 
     int err = ioctl(dev->fd, type, &request);
+#if defined(_CUDA) && CUDA_VERSION >= 11070
+    if (err < 0 && type == NVM_MAP_DEVICE_MEMORY &&
+        (errno == EINVAL || errno == EOPNOTSUPP) && va->n_pages <= UINT32_MAX) {
+        int legacy_error = errno;
+        int fd;
+        CUresult result = cuMemGetHandleForAddressRange(&fd, (CUdeviceptr)m->buffer,
+            va->n_pages * va->page_size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0);
+        if (result != CUDA_SUCCESS) {
+            dprintf("CUDA DMA-BUF export failed (%d)", (int)result);
+            return legacy_error;
+        }
+        struct nvm_ioctl_dmabuf buf = {fd, (uint32_t)va->n_pages, (uintptr_t)ioaddrs};
+        int attachment = ioctl(dev->fd, NVM_MAP_DMABUF, &buf);
+        int saved_error = errno;
+        close(fd);
+        if (attachment < 0) {
+            dprintf("DMA-BUF import failed: %s", strerror(saved_error));
+            return saved_error;
+        }
+        _nvm_container_of(va, struct ioctl_mapping, range)->attachment_fd = attachment;
+        return 0;
+    }
+#endif
     if (err < 0)
     {
         dprintf("Page mapping kernel request failed (ptr=%p, n_pages=%zu): %s\n", 
@@ -95,6 +121,10 @@ static int ioctl_map(const struct device* dev, const struct va_range* va, uint64
 static void ioctl_unmap(const struct device* dev, const struct va_range* va)
 {
     const struct ioctl_mapping* m = _nvm_container_of(va, struct ioctl_mapping, range);
+    if (m->attachment_fd >= 0) {
+        close(m->attachment_fd);
+        return;
+    }
     uint64_t addr = (uintptr_t) m->buffer;
     
 

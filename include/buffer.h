@@ -201,13 +201,14 @@ inline DmaPtr createDma(const nvm_ctrl_t* ctrl, size_t size, int cudaDevice)
     if (!nvm_ok(status))
     {
         //std::cout << "Got dma_map_devce failed\n";
-        //cudaFree(bufferPtr);
+        cudaFree(origPtr);
         throw error(string("Failed to map device memory: ") + nvm_strerror(status));
     }
     cudaError_t err = cudaMemset(bufferPtr, 0, size);
     if (err != cudaSuccess)
     {
-        cudaFree(bufferPtr);
+        nvm_dma_unmap(dma);
+        cudaFree(origPtr);
         throw error(string("Failed to clear device memory: ") + cudaGetErrorString(err));
     }
     dma->vaddr = bufferPtr;

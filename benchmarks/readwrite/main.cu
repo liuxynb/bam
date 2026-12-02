@@ -350,7 +350,8 @@ int main(int argc, char** argv) {
 //                    for(size_t wat=0; wat<32; wat++)
 //                            std::cout << std::hex << tmprbuff[wat]; 
 //                    std::cout<<std::endl;
-                    cuda_err_chk(cudaMemset(h_pc.pdt.base_addr, 0, total_cache_size));
+                    // An untouched buffer must be distinguishable from zero-filled SSD blocks.
+                    cuda_err_chk(cudaMemset(h_pc.pdt.base_addr, 0xa5, total_cache_size));
 
                     Event rbefore; 
                     sequential_access_kernel<<<g_size, b_size>>>(h_pc.pdt.d_ctrls, d_pc, page_size, n_threads, //d_req_count,

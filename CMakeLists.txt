@@ -155,6 +155,7 @@ endif ()
 
 
 if (CUDA_FOUND AND NOT no_cuda)
+    target_link_libraries(libnvm ${CUDA_CUDA_LIBRARY})
     target_compile_definitions(libnvm PRIVATE _CUDA __CUDA__)
 endif ()
 
